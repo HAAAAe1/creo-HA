@@ -822,6 +822,12 @@ Standard Parts Library
 H_StdLib.Help
 Browse standard parts and insert a family instance into the current assembly. The component is placed unconstrained at the origin; use Component Placement to constrain it.
 #
+H_Aux
+Operation Manual
+#
+H_Aux.Help
+Open the operation manual.
+#
 H_GrpStd
 Standard Parts
 #
@@ -846,3 +852,51 @@ Insert failed. See h_load.log.
 TD_STD_OK
 Inserted into the assembly: unconstrained, at the origin. Use Component Placement to constrain it.
 #
+H_AlignRight
+Align Right
+#
+H_AlignRight.Help
+Select several drawing dimensions first, then click this button: their text is moved onto one vertical line, using the right-most one as the reference. Only the X position changes; Y stays with the geometry. There is no API to read the exact text width, so alignment uses the text anchor point; for dimensions of the same format this is equivalent to aligning the right edges.
+#
+ALIGN_NO_SEL
+Select dimensions first, then click this button.
+#
+ALIGN_NO_DIM
+Nothing to align: the selected items are not drawing dimensions.
+#
+ALIGN_DONE
+Aligned to the right. Creo Ctrl+Z cannot undo this; use the Undo Align button instead.
+#
+ALIGN_FAIL
+Move failed. See h_load.log for details.
+#
+H_AlignUndo
+Undo Align
+#
+H_AlignUndo.Help
+Move the dimensions handled by the last Align Right back to where they were. Valid only within the current Creo session: after a restart the erase effect of Undisplay is gone and the dimensions are back anyway.
+#
+ALIGN_UNDO_EMPTY
+Nothing to undo: no Align Right has been done in this session.
+#
+ALIGN_UNDO_DONE
+Dimensions restored to their previous positions.
+#
+ALIGN_UNDO_FAIL
+Undo failed. See h_load.log for details.
+#
+#
+H_AlignBalloonV
+Align Balloons Vertically
+#
+H_AlignBalloonV.Help
+Line up numbered balloons on one vertical line. Select the balloons you want to line up and only those are moved; the reference is the left-most one among them. If you select just one balloon, all balloons move to it. With nothing selected, all balloons are lined up on the left-most one. Only X changes, Y stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
+#
+BV_NO_BALLOON
+No numbered balloons on this sheet, or fewer than 2 of them.
+#
+BV_DONE
+Balloons line up in one column. Use the Undo Align button to restore.
+#
+BV_FAIL
+Balloons could not be moved. See h_load.log for details.

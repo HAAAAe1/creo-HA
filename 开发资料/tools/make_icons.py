@@ -71,11 +71,15 @@ MAP = [
 
     # —— 标准件 ——
     ("stdlib",         "family"),                # 标准件库：族表
+    ("aux",            "creo_help_center"),       # 辅助入口：帮助书图标
 
     # —— 工程图 ——
     ("openviewinplace", "dwg_view_menu"),        # 按视图方向开 3D：图纸 + 箭头指向实体
     ("open3d",         "3d_position"),           # 打开 3D
     ("tolbrush",       "dimension_tol_symmetric"),  # 公差刷
+    ("alignright",     "dwg_align_dimensions"),  # 尺寸右对齐：Creo 自带的对齐尺寸图标
+    ("alignundo",      "undo"),
+    ("alignbalv",      "dwg_clean_balloons"),   # 球标竖对齐：Creo 自带的"整理球标"图标                  # 撤销对齐：Creo 自带的撤销箭头
     ("techreq",        "note_editor"),           # 技术要求：文本
     ("dynaview",       "anim_view"),             # 动态视图：动画
     ("keydim",         "auto_dimension"),        # 关键尺寸

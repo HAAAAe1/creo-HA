@@ -1067,6 +1067,14 @@ H_StdLib.Help
 Browse standard parts and insert a family instance into the current assembly. The component is placed unconstrained at the origin; use Component Placement to constrain it.
 浏览标准件，选一个规格插入当前装配。模型以未约束状态出现在原点，再用「元件放置」约束即可。
 #
+H_Aux
+Operation Manual
+操作手册
+#
+H_Aux.Help
+Open the operation manual.
+打开操作手册。
+#
 H_GrpStd
 Standard Parts
 标准件
@@ -1099,3 +1107,67 @@ TD_STD_OK
 Inserted into the assembly: unconstrained, at the origin. Use Component Placement to constrain it.
 已插入装配：未约束，位于原点。用「元件放置」约束即可。
 #
+H_AlignRight
+Align Right
+尺寸右对齐
+#
+H_AlignRight.Help
+Select several drawing dimensions first, then click this button: their text is moved onto one vertical line, using the right-most one as the reference. Only the X position changes; Y stays with the geometry. There is no API to read the exact text width, so alignment uses the text anchor point; for dimensions of the same format this is equivalent to aligning the right edges.
+先选中若干工程图尺寸，再点这个按钮：文字统一对到同一条竖线上，基准取选中项里最靠右的那个。只改 X，Y 保持跟着几何不动。SDK 没有读文字宽度的接口，所以对的是文字锚点；同一列尺寸格式一致时，效果等同于右边缘对齐。
+#
+ALIGN_NO_SEL
+Select dimensions first, then click this button.
+请先选中尺寸，再点这个按钮。
+#
+ALIGN_NO_DIM
+Nothing to align: the selected items are not drawing dimensions.
+没有可对齐的尺寸：选中的对象不是工程图尺寸。
+#
+ALIGN_DONE
+Aligned to the right. Creo Ctrl+Z cannot undo this; use the Undo Align button instead.
+已按右侧对齐。注意 Creo 的 Ctrl+Z 撤不回这个操作，需要还原请点「撤销对齐」。
+#
+ALIGN_FAIL
+Move failed. See h_load.log for details.
+移动失败，详情见 h_load.log。
+#
+H_AlignUndo
+Undo Align
+撤销对齐
+#
+H_AlignUndo.Help
+Move the dimensions handled by the last Align Right back to where they were. Valid only within the current Creo session: after a restart the erase effect of Undisplay is gone and the dimensions are back anyway.
+把上一次「尺寸右对齐」动过的尺寸挪回原位置。只在本次 Creo 会话有效；重启之后 Undisplay 的擦除效果本身就消失了，尺寸会自动回到原位。
+#
+ALIGN_UNDO_EMPTY
+Nothing to undo: no Align Right has been done in this session.
+没有可撤销的记录：本次会话还没做过右对齐。
+#
+ALIGN_UNDO_DONE
+Dimensions restored to their previous positions.
+尺寸已恢复到最后一次对齐之前的位置。
+#
+ALIGN_UNDO_FAIL
+Undo failed. See h_load.log for details.
+撤销失败，详情见 h_load.log。
+#
+#
+H_AlignBalloonV
+Align Balloons Vertically
+球标竖对齐
+#
+H_AlignBalloonV.Help
+Line up numbered balloons on one vertical line. Select the balloons you want to line up and only those are moved; the reference is the left-most one among them. If you select just one balloon, all balloons move to it. With nothing selected, all balloons are lined up on the left-most one. Only X changes, Y stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
+把带编号的球标排到同一条竖线上。先选中要排的那几个球标，就只动这几个，基准取它们里面最靠左的一个；只选中 1 个时，全部球标都挪到它这一列；什么都不选则对齐全部球标。只改 X，Y 不动。带引线的球标（附着类型不是 FREE）会跳过，以免丢引线。要还原请点「撤销对齐」。
+#
+BV_NO_BALLOON
+No numbered balloons on this sheet, or fewer than 2 of them.
+这张图纸上没有球标，或者可对齐的球标不到 2 个。
+#
+BV_DONE
+Balloons line up in one column. Use the Undo Align button to restore.
+球标已排成一列。要还原请点「撤销对齐」。
+#
+BV_FAIL
+Balloons could not be moved. See h_load.log for details.
+球标没能移动，详情见 h_load.log。

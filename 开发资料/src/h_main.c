@@ -1,4 +1,4 @@
-﻿/*===========================================================================*\
+/*===========================================================================*\
   FILE    : h_main.c
   PRODUCT : H  —— Creo 工程图圆圈序号工具（TOOLKIT 插件）
             - 不依赖 BOM 表，独立的符号实例
@@ -77,10 +77,14 @@
 #include <ProWindows.h>
 #include <ProGraphic.h>
 #include <ProDimension.h>
+#include <ProGtol.h>         /* 尺寸右对齐：ProTextHrzJustification（文字对齐方式） */
+#include <ProAnnotation.h>   /* 尺寸右对齐：移动前必须 Undisplay / 移动后 Display */
+#include <ProNote.h>         /* 尺寸右对齐：读文字样式（字高 / 对齐方式）估算文字宽度 */
 #include <ProView.h>
 #include <ProPDF.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <commdlg.h>         /* 文件对话框 */
 #include <wincodec.h>        /* 标准件预览：PNG 解码（GDI+ 头文件只支持 C++，WIC 才认 C） */
 #include <stdio.h>
 #include <stdarg.h>
@@ -133,6 +137,9 @@
 #define CMD_TECHREQ "H_TechReq"
 #define CMD_KEYDIM  "H_KeyDim"
 #define CMD_KEYDIMC "H_KeyDimClear"
+#define CMD_ALIGNRIGHT "H_AlignRight"   /* 尺寸右对齐（工程图组） */
+#define CMD_ALIGNUNDO  "H_AlignUndo"    /* 撤销上一次右对齐 */
+#define CMD_ALIGNBALV "H_AlignBalloonV" /* 球标竖对齐（工程图组） */
 #define CMD_OUTLINE      "H_Outline"
 #define CMD_COPYNAME     "H_CopyName"   /* 复制模型名到剪贴板（模型信息组） */
 #define CMD_HIDE         "H_Hide"
@@ -1690,7 +1697,7 @@ static int HExportAct(uiCmdCmdId command, uiCmdValue *p_value, void *p_push_comm
     }
 
     /* ⑥ PDF：工程图本身（output_file 要完整路径）
-          固定 600 dpi + 单色；顺手关掉"导出后自动弹阅读器"。
+          固定 600 dpi + 单色；顺手关掉"导出后自动打开结果"。
           选项依据（ProPDF.h）：
             PRO_PDFOPT_RASTER_DPI    :157  Int, 范围 100-600, 默认 300
             PRO_PDFOPT_COLOR_DEPTH   :152  Enum ProPDFColorDepth, 默认 _COLOR
@@ -2395,6 +2402,1330 @@ static int HTolBrushAct(uiCmdCmdId command, uiCmdValue *p_value, void *p_push_co
          n_applied, n_fail, n_skip);
     if (n_applied > 0) HMsg("TOLBRUSH_OK");
     else               HMsg("TOLBRUSH_CANCEL");
+    return 0;
+}
+
+/*---------------------------------------------------------------------*\
+  尺寸右对齐：把选中一批工程图尺寸的文字贴到同一条竖线上
+
+  交互：先框选/多选尺寸 -> 点按钮；没有预选则进入拾取，中键结束。
+
+  ★ 移动尺寸的唯一正确顺序（官方示例 protk_appls/pt_examples/pt_dbase/
+     TestDimension.c 里的 ProTestDimMove()）：
+         ProAnnotationUndisplay -> ProDrawingDimensionMove -> ProAnnotationDisplay
+     少了前后两步，Move 会返回 0 但画面纹丝不动。
+  ★ 坐标有两个来源、不能混（ProDrawing.h:745 原文）：
+     ProDrawingDimensionPosGet 返回的坐标和 Move 需要的**不是同一套**，
+     必须用 ProDimensionLocationGet + ProDimlocationTextGet 取。
+  ★ 带引线的尺寸（has_elbow）里 pnt 给的是**折点**，文字按 elbow_length
+     挂在折点左/右。所以对齐折点 x，文字自然排成一列。
+  ★ 基准取「选中项里最靠右的那个」：所有尺寸只往右补，不会比现在更挤。
+  ★ 只改 x，y/z 原样 —— 尺寸 y 跟着几何走，动了会和尺寸线脱节。
+  ★ SDK 里没有「读尺寸文字宽高」的接口（只有 OLE 对象有 extents），
+     所以对齐的是**锚点**而不是右边缘。同一列尺寸格式一致时两者等效。
+\*---------------------------------------------------------------------*/
+
+#define HALIGN_PICK_MAX 64
+
+/* 上一次对齐的原始位置，供「撤销对齐」用。
+   Pro/TOOLKIT 没有 Undo 栈，Creo 自己的 Ctrl+Z 也撤不回尺寸移动，
+   所以只能自己记住。只在本次会话有效：重启 Creo 后 Undisplay 效果
+   会随重生成一并消失，尺寸本来就会回到原样。 */
+static struct
+{
+    int          valid;
+    int          n;
+    ProDimension dim[HALIGN_PICK_MAX];
+    ProView      view[HALIGN_PICK_MAX];
+    ProPoint3d   pnt[HALIGN_PICK_MAX];
+} g_align_undo;
+
+/* HSelectItemsF 定义在文件后面（选择集工具那一段），这里先声明，
+   否则 C 会按隐式声明处理（x64 上属于未定义行为，实测会报 C4013） */
+static int HSelectItemsF(int max_count, char *tag, char **filters, int nf,
+                         ProSelection **p_sels, int *p_n);
+
+static uiCmdAccessState HAlignRightAccess(uiCmdAccessMode access_mode)
+{
+    (void)access_mode;
+    return ACCESS_AVAILABLE;
+}
+
+/* 两个图纸坐标是不是同一个点（容差 1 微米级，足够区分"动了/没动"） */
+static int HAlignNear(double a, double b)
+{
+    return fabs(a - b) < 0.001;
+}
+
+/* 读尺寸文字锚点。注意必须走 ProDimlocationTextGet：
+   ProDrawingDimensionPosGet 给的坐标和 Move 需要的不是同一套（头文件明写） */
+static ProError HAlignReadPos(ProDrawing drawing, ProDimension *dim, ProView view,
+                              ProPoint3d out)
+{
+    ProDimlocation dloc = NULL;
+    ProBoolean     has_elbow = PRO_B_FALSE;
+    ProPoint3d     pnt;
+    double         elbow_len = 0.0;
+    ProMdlType     owner_type = PRO_MDL_PART;
+    ProError       st;
+
+    out[0] = out[1] = out[2] = 0.0;
+    pnt[0] = pnt[1] = pnt[2] = 0.0;
+
+    ProMdlTypeGet(dim->owner, &owner_type);
+    if (owner_type == PRO_MDL_DRAWING)
+        st = ProDimensionLocationGet(dim, NULL, drawing, &dloc);
+    else
+        st = ProDimensionLocationGet(dim, view, NULL, &dloc);
+
+    if (st != PRO_TK_NO_ERROR || dloc == NULL)
+        return (st == PRO_TK_NO_ERROR) ? PRO_TK_GENERAL_ERROR : st;
+
+    st = ProDimlocationTextGet(dloc, &has_elbow, pnt, &elbow_len);
+    ProDimlocationFree(dloc);
+
+    if (st == PRO_TK_NO_ERROR)
+    {
+        out[0] = pnt[0];
+        out[1] = pnt[1];
+        out[2] = pnt[2];
+    }
+    return st;
+}
+
+/* 图纸当前字高（图纸单位，来自 .dtl 的 text_height）。0 = 还没读到。
+   ★ 踩过的坑：ProTextStyleHeightGet 在"尺寸用默认字高"时返回
+     PRO_TK_GENERAL_ERROR，以前一律退回写死的 3.5，可这份图纸的真实
+     字高是它的两倍多 —— 宽度整体算小一半，右端怎么对都对不齐。 */
+static double g_align_height = 0.0;
+
+/* 配置文件里给的字高（0 = 没配）。.dtl 的 text_height 是【注释】字高，
+   实测尺寸文字的真实字高是它的 2.9 倍，所以允许用 H_align.cfg 直接压过去。 */
+static double g_align_cfg_h = 0.0;
+
+/* 换算系数：一格宽 = 0.77 × 字高。
+   实测（8.4mm 字高、图上量）：数字中心距 62px、行距 12.822 图纸单位
+   = 123.5px ⇒ 一格 ≈ 6.44 图纸单位 = 0.77 × 8.4。小数点略窄按 0.92 格。 */
+static double g_align_cellk = 0.77;   /* 可由 H_align.cfg 覆盖 */
+#define HALIGN_CELLK g_align_cellk
+
+/* 每个字符占几格：半角 1 格、全角 2 格。
+   ★ 在这套图纸字体里是【全角】（实测字距 124px = 两格），以前按半角算，
+   带 ★ 的尺寸宽度少算一整格，右端就凸出去一截。 */
+static double HAlignCharCells(wchar_t c)
+{
+    if (c < 0x0080)
+        return (c == L'.' || c == L',') ? 0.92 : 1.0;
+    if (c == 0x00B1)          /* ± 实测占两格 */
+        return 2.0;
+    return 2.0;               /* ★ ☆ 中文 全角标点 */
+}
+
+/* 一个字符串占几格（多行取最宽一行，比如双行公差 0 / -0.10）。 */
+static double HAlignCells(const wchar_t *s)
+{
+    double w = 0.0, best = 0.0;
+    int    i;
+
+    if (s == NULL)
+        return 0.0;
+    for (i = 0; s[i] != L'\0'; i++)
+    {
+        if (s[i] == L'\n' || s[i] == L'\r')
+        {
+            if (w > best)
+                best = w;
+            w = 0.0;
+            continue;
+        }
+        w += HAlignCharCells(s[i]);
+    }
+    return (w > best) ? w : best;
+}
+
+/* 字符串宽度（图纸单位）。 */
+static double HAlignMaxLineW(const wchar_t *s, double height, double wf)
+{
+    return HAlignCells(s) * height * HALIGN_CELLK * wf;
+}
+
+/* 公差文字占的宽度。ProDimensionTextWstringsGet 给的模板里【没有】公差
+   （±0.05 是 Creo 显示时另外贴上去的），不算进来同一组里公差格式不一样
+   的尺寸（±0.05 和 0 / -0.10 上下标）就会左右错开。 */
+static double HAlignTolW(ProDimension *dim, double height, double wf)
+{
+    ProBoolean          shown = PRO_B_FALSE;
+    ProDimToleranceType tt = PRO_TOL_DEFAULT;
+    double              up = 0.0, lo = 0.0, c1, c2;
+    int                 dec = 2;
+    wchar_t             b1[64], b2[64];
+
+    if (ProDimensionIsToleranceDisplayed(dim, &shown) != PRO_TK_NO_ERROR
+        || shown != PRO_B_TRUE)
+        return 0.0;
+    if (ProDimensionToltypeGet(dim, &tt) != PRO_TK_NO_ERROR)
+        tt = PRO_TOL_PLUS_MINUS_SYM;
+    if (tt == PRO_TOL_DEFAULT || tt == PRO_DIM_TOL_BASIC)
+        return 0.0;                     /* 名义 / 理论正确：不显示公差 */
+    ProDimensionDisplayedToleranceGet(dim, &up, &lo);
+    if (ProDimensionTolerancedecimalsGet(dim, &dec) != PRO_TK_NO_ERROR
+        || dec < 0 || dec > 6)
+        dec = 2;
+
+    if (tt == PRO_TOL_PLUS_MINUS_SYM)   /* ±0.05 这种，一行 */
+    {
+        swprintf_s(b1, 64, L"\x00B1%.*f", dec, fabs(up));
+        c1 = HAlignCells(b1);
+        HLog("HAlignTol: dim id=%d tt=%d 对称 -> %.2f 格\n",
+             dim->id, (int)tt, c1);
+        return c1 * height * HALIGN_CELLK * wf;
+    }
+
+    /* 上下偏差 / 极限尺寸 / 上标式：两行，横向不叠加，取较宽一行 */
+    swprintf_s(b1, 64, L"+%.*f", dec, up);
+    swprintf_s(b2, 64, L"%.*f", dec, lo);
+    c1 = HAlignCells(b1);
+    c2 = HAlignCells(b2);
+    if (tt == PRO_DIM_TOL_SYM_SUPERSCRIPT)   /* 上标式字号约 0.7 */
+    {
+        c1 *= 0.7;
+        c2 *= 0.7;
+    }
+    if (c2 > c1)
+        c1 = c2;
+    HLog("HAlignTol: dim id=%d tt=%d 两行 -> %.2f 格\n", dim->id, (int)tt, c1);
+    return c1 * height * HALIGN_CELLK * wf;
+}
+
+/* 把 Creo 的文本模板展开成"屏幕上会显示的样子"。
+   ProDimensionTextWstringsGet 给的其实不是显示文字，而是模板，实测：
+     {0:@D}            → 显示 7.24
+     {0:★}{1:@D}       → 显示 ★23.77
+   规则：{n:内容} 是变量块，n: 是序号前缀要去掉；内容里的 @D / @O 是
+   尺寸数值占位符，用实际数值替换；其它 @x 两个字符的记法是控制码，跳过。 */
+static void HAlignExpand(const wchar_t *src, int has_v, double v, int dec,
+                         wchar_t *out, int cap)
+{
+    wchar_t vbuf[64];
+    int     i = 0, o = 0, j;
+
+    if (out == NULL || cap <= 0)
+        return;
+    out[0] = L'\0';
+    if (src == NULL)
+        return;
+
+    if (dec < 0 || dec > 6)
+        dec = 2;
+    if (has_v)
+        swprintf_s(vbuf, 64, L"%.*f", dec, v);
+    else
+        vbuf[0] = L'\0';
+
+    while (src[i] != L'\0' && o < cap - 1)
+    {
+        if (src[i] == L'{')
+        {
+            /* 跳过 "{序号:" 前缀，之后就当块内容继续走 */
+            j = i + 1;
+            while (src[j] != L'\0' && src[j] != L'}' && src[j] != L':')
+                j++;
+            i = (src[j] == L':') ? (j + 1) : (j + 1);
+            continue;
+        }
+        if (src[i] == L'}')
+        {
+            i++;
+            continue;
+        }
+        if (src[i] == L'@' && src[i + 1] != L'\0')
+        {
+            wchar_t nx = src[i + 1];
+            if (nx == L'D' || nx == L'd' || nx == L'O' || nx == L'o')
+            {
+                for (j = 0; vbuf[j] != L'\0' && o < cap - 1; j++)
+                    out[o++] = vbuf[j];
+            }
+            i += 2;    /* 其它控制码（@[ @] @+ ...）直接跳过 */
+            continue;
+        }
+        out[o++] = src[i++];
+    }
+    out[o] = L'\0';
+}
+
+/* 估算尺寸文字宽度（毫米），同时把该尺寸的文字对齐方式带回来。
+   ★ 对齐方式决定锚点含义：左对齐时 x 是文字左端、居中时是中心、
+     右对齐时是右端。不读它就会一律当左端处理，右对齐的尺寸被多减一个
+     整字宽，看上去就是"一边右对齐、一边左对齐"。
+   宽度还是字符累加（SDK 没有包围盒接口），但已经把 {0:@D} 这类模板
+   展开成真实文字，不再把模板本身 7 个字符当文字长度。 */
+static double HAlignTextWidth(ProDimension *dim, ProDrawing drawing,
+                               ProView view, int *pjust)
+{
+    wchar_t     **ptext = NULL;
+    ProTextStyle  ts = NULL;
+    ProTextHrzJustification just = PRO_TEXT_HRZJUST_DEFAULT;
+    ProLine       prefix, suffix;
+    ProError      st;
+    double        height = 0.0;   /* 先读尺寸自己的样式字高，读不到用图纸默认 */
+    double        wf = 1.0, w = 0.0, v = 0.0, wp = 0.0, ws = 0.0, wt = 0.0;
+    int           k, n, nstr = 0, has_v = 0, hsrc = 0, dec = 2;
+    wchar_t       joined[512], expanded[512];
+    char          ex_n[256];
+
+    if (pjust != NULL)
+        *pjust = (int)PRO_TEXT_HRZJUST_DEFAULT;
+
+    if (ProAnnotationTextstyleGet((ProAnnotation *)dim, drawing, NULL, view, &ts)
+        == PRO_TK_NO_ERROR && ts != NULL)
+    {
+        double h = 0.0, f = 0.0;
+        ProTextHrzJustification j = PRO_TEXT_HRZJUST_DEFAULT;
+        /* 这个函数在"用默认字高"时返回 GENERAL_ERROR，那不是错误，
+           要接着用图纸默认字高（.dtl text_height）兜底 */
+        if (ProTextStyleHeightGet(ts, &h) == PRO_TK_NO_ERROR && h > 0.001)
+        {
+            height = h;
+            hsrc = 1;
+        }
+        if (ProTextStyleWidthGet(ts, &f) == PRO_TK_NO_ERROR && f > 0.01)
+            wf = f;
+        if (ProTextStyleJustificationGet(ts, &j) == PRO_TK_NO_ERROR)
+            just = j;
+        ProTextStyleFree(&ts);
+    }
+    if (height < 0.001)
+        height = (g_align_height > 0.001) ? g_align_height : 3.5;
+    if (pjust != NULL)
+        *pjust = (int)just;
+
+    has_v = (ProDimensionValueGet(dim, &v) == PRO_TK_NO_ERROR) ? 1 : 0;
+    if (ProDimensionDecimalsGet(dim, &dec) != PRO_TK_NO_ERROR
+        || dec < 0 || dec > 6)
+        dec = 2;
+
+    /* 前缀/后缀是独立字段，但可能已经写在模板里（★ 就是这样）。
+       先展开模板，再判断有没有，避免 ★ 被算两次。 */
+    prefix[0] = L'\0';
+    suffix[0] = L'\0';
+    if (ProDimensionPrefixGet(dim, prefix) != PRO_TK_NO_ERROR)
+        prefix[0] = L'\0';
+    if (ProDimensionSuffixGet(dim, suffix) != PRO_TK_NO_ERROR)
+        suffix[0] = L'\0';
+
+    st = ProDimensionTextWstringsGet(dim, &ptext);
+    if (st == PRO_TK_NO_ERROR && ptext != NULL
+        && ProArraySizeGet((ProArray)ptext, &nstr) == PRO_TK_NO_ERROR
+        && nstr > 0)
+    {
+        joined[0] = L'\0';
+        for (k = 0; k < nstr; k++)
+        {
+            if (ptext[k] == NULL)
+                continue;
+            if (wcslen(joined) + wcslen(ptext[k]) + 1 < 512)
+                wcscat_s(joined, 512, ptext[k]);
+        }
+        ProArrayFree((ProArray *)&ptext);
+
+        HAlignExpand(joined, has_v, v, dec, expanded, 512);
+        w = HAlignMaxLineW(expanded, height, wf);
+
+        /* ★ 已在模板里就不再单独加，否则宽度翻倍、还会抢走基准 */
+        if (prefix[0] != L'\0' && wcsstr(joined, prefix) == NULL)
+            wp = HAlignMaxLineW(prefix, height, wf);
+        if (suffix[0] != L'\0' && wcsstr(joined, suffix) == NULL)
+            ws = HAlignMaxLineW(suffix, height, wf);
+
+        /* 模板里没有公差（±0.05 是显示时另外贴的），单独补上 */
+        wt = HAlignTolW(dim, height, wf);
+
+        /* HLog 走的是窄字符 vfprintf，%ls 在 C locale 下会乱码，
+           这里手工转成可读 ASCII（非 ASCII 一律记成 ?） */
+        for (n = 0; expanded[n] != L'\0' && n < 200; n++)
+            ex_n[n] = (expanded[n] < 128) ? (char)expanded[n] : '?';
+        ex_n[n] = '\0';
+
+        HLog("HAlignTextWidth: dim id=%d just=%d val=%.*f 展开=[%s] "
+             "w=%.3f(+前缀%.3f/+后缀%.3f/+公差%.3f) 字高%.2f(%s)\n",
+             dim->id, (int)just, dec, v, ex_n, w, wp, ws, wt, height,
+             hsrc ? "样式" : "图纸");
+        return w + wp + ws + wt;
+    }
+
+    /* 拿不到模板：退回数值自建，至少相对宽度是对的 */
+    if (has_v)
+    {
+        swprintf_s(joined, 512, L"%.*f", dec, v);
+        w = HAlignMaxLineW(joined, height, wf);
+    }
+    else
+    {
+        w = height * 4.0 * HALIGN_CELLK * wf;
+    }
+    wt = HAlignTolW(dim, height, wf);
+    HLog("HAlignTextWidth: dim id=%d 模板取不到(%d)，按数值 %.*f 估宽 "
+         "w=%.3f(+公差%.3f) 字高%.2f(%s)\n",
+         dim->id, (int)st, dec, v, w, wt, height, hsrc ? "样式" : "图纸");
+    return w + wt;
+}
+
+/* 移动一个尺寸，返回 0 = 到位、-1 = 没动成、-2 = 尺寸没能重新显示。
+   先试"直接 Move"：不碰显示状态，最干净，也不会让尺寸变成临时显示
+   （临时显示的尺寸在 Creo 里拖不动，用户实测反馈过）。
+   直接 Move 不生效才退回到官方的 Undisplay -> Move -> Display 三步。 */
+static int HAlignMoveOne(ProDrawing drawing, ProDimension *dim, ProView view,
+                         ProAsmcomppath *pcmp, ProPoint3d np, ProPoint3d old)
+{
+    ProError   st, st2, st3;
+    ProPoint3d now;
+
+    st = ProDrawingDimensionMove(drawing, dim, np);
+    if (st == PRO_TK_NO_ERROR
+        && HAlignReadPos(drawing, dim, view, now) == PRO_TK_NO_ERROR
+        && HAlignNear(now[0], np[0]))
+    {
+        HLog("HAlignMove: dim id=%d 直接移动成功\n", dim->id);
+        return 0;
+    }
+    HLog("HAlignMove: dim id=%d 直接移动 -> %d，改走三步流程\n",
+         dim->id, (int)st);
+
+    st = ProAnnotationUndisplay((ProAnnotation *)dim, pcmp, drawing);
+    if (st != PRO_TK_NO_ERROR)
+    {
+        HLog("HAlignMove: dim id=%d Undisplay -> %d，放弃这个尺寸\n",
+             dim->id, (int)st);
+        return -1;
+    }
+
+    st = ProDrawingDimensionMove(drawing, dim, np);
+    if (st != PRO_TK_NO_ERROR)
+        HLog("HAlignMove: dim id=%d Move -> %d\n", dim->id, (int)st);
+
+    st2 = ProAnnotationDisplay((ProAnnotation *)dim, pcmp, drawing, view);
+    if (st2 != PRO_TK_NO_ERROR)
+    {
+        st3 = ProAnnotationDisplay((ProAnnotation *)dim, pcmp, drawing, NULL);
+        HLog("HAlignMove: dim id=%d Display -> %d, retry(NULL) -> %d\n",
+             dim->id, (int)st2, (int)st3);
+        if (st3 != PRO_TK_NO_ERROR)
+        {
+            /* 放不回去了：位置已经无所谓，先保证尺寸还在图上 */
+            HLog("HAlignMove: dim id=%d 尺寸未能重新显示\n", dim->id);
+            return -2;
+        }
+    }
+
+    if (HAlignReadPos(drawing, dim, view, now) == PRO_TK_NO_ERROR
+        && HAlignNear(now[0], np[0]))
+        return 0;
+
+    /* 位置没上去：退回原位，别把图纸留在半吊子状态 */
+    HLog("HAlignMove: dim id=%d 位置未生效，退回原位\n", dim->id);
+    ProAnnotationUndisplay((ProAnnotation *)dim, pcmp, drawing);
+    ProDrawingDimensionMove(drawing, dim, old);
+    ProAnnotationDisplay((ProAnnotation *)dim, pcmp, drawing, view);
+    return -1;
+}
+
+/* 读 H_align.cfg 里的可调参数，改完【不用重新编译】，点一次按钮就生效。
+   查找顺序：当前工作目录 -> D:\H\ 。找不到就全用内置默认值。
+   格式（一行一个，# 或 ; 开头是注释，等号两边不能有空格）：
+       text_height=7.2
+       cell_k=0.77                                                  */
+static void HAlignCfgLoad(void)
+{
+    static const char *paths[2] = { "H_align.cfg", "D:\\H\\H_align.cfg" };
+    FILE *fp = NULL;
+    char  line[256];
+    int   i;
+
+    g_align_cellk = 0.77;
+    g_align_cfg_h = 0.0;
+
+    for (i = 0; i < 2 && fp == NULL; i++)
+        fp = fopen(paths[i], "r");
+    if (fp == NULL)
+    {
+        HLog("HAlignCfg: 没找到 H_align.cfg，用默认 cell_k=%.4f\n", g_align_cellk);
+        return;
+    }
+
+    while (fgets(line, sizeof(line), fp) != NULL)
+    {
+        double v;
+        char  *q = line;
+
+        while (*q == ' ' || *q == '\t')
+            q++;
+        if (*q == '#' || *q == ';' || *q == '\0' || *q == '\r' || *q == '\n')
+            continue;
+        if (sscanf(q, "text_height=%lf", &v) == 1 && v > 0.001)
+            g_align_cfg_h = v;
+        else if (sscanf(q, "cell_k=%lf", &v) == 1 && v > 0.01)
+            g_align_cellk = v;
+    }
+    fclose(fp);
+    HLog("HAlignCfg: text_height=%.4f cell_k=%.4f\n",
+         g_align_cfg_h, g_align_cellk);
+}
+
+/* 读一次图纸级环境，全部写进日志：字高（.dtl text_height）、单位、图幅。
+   ★ 字高是宽度换算的唯一基准，必须用图纸真实值——尺寸样式里"用默认字高"
+     时 SDK 读不到，只能靠这里。单位/图幅只为换算坐标时对照用。 */
+static void HAlignEnvGet(ProDrawing drawing)
+{
+    ProLine          v;
+    ProError         st;
+    char             ascii[128];
+    int              i, sheet = 0;
+    ProPlotPaperSize ptype = (ProPlotPaperSize)0;
+    double           sw = 0.0, sh = 0.0;
+
+    g_align_height = 0.0;
+
+    v[0] = L'\0';
+    st = ProMdlDetailOptionGet((ProMdl)drawing, L"text_height", v);
+    for (i = 0; v[i] != L'\0' && i < 100; i++)
+        ascii[i] = (v[i] < 128) ? (char)v[i] : '?';
+    ascii[i] = '\0';
+    if (st == PRO_TK_NO_ERROR && v[0] != L'\0')
+    {
+        double h = wcstod(v, NULL);
+        if (h > 0.001)
+            g_align_height = h;
+    }
+    HLog("HAlignEnv: text_height=\"%s\" -> %.4f (st=%d)\n",
+         ascii, g_align_height, (int)st);
+
+    /* .dtl 的 text_height 是注释字高，实测尺寸文字是它的 2.9 倍，
+       准不准全靠 H_align.cfg 里的 text_height= 压过去 */
+    HAlignCfgLoad();
+    if (g_align_cfg_h > 0.001)
+    {
+        HLog("HAlignEnv: 配置覆盖字高 %.4f -> %.4f\n",
+             g_align_height, g_align_cfg_h);
+        g_align_height = g_align_cfg_h;
+    }
+
+    v[0] = L'\0';
+    st = ProMdlDetailOptionGet((ProMdl)drawing, L"drawing_units", v);
+    for (i = 0; v[i] != L'\0' && i < 100; i++)
+        ascii[i] = (v[i] < 128) ? (char)v[i] : '?';
+    ascii[i] = '\0';
+    HLog("HAlignEnv: drawing_units=\"%s\" (st=%d)\n", ascii, (int)st);
+
+    if (ProDrawingCurrentSheetGet(drawing, &sheet) == PRO_TK_NO_ERROR
+        && ProDrawingSheetSizeGet(drawing, sheet, &ptype, &sw, &sh)
+           == PRO_TK_NO_ERROR)
+        HLog("HAlignEnv: sheet=%d type=%d w=%.3f h=%.3f\n",
+             sheet, (int)ptype, sw, sh);
+}
+
+static int HAlignRightAct(uiCmdCmdId command, uiCmdValue *p_value,
+                          void *p_push_command_data)
+{
+    static char  *filters[1] = { "dimension,ref_dim" };
+
+    /* 放在静态区：64 份 ProDimension 拷贝放栈上太大 */
+    static struct
+    {
+        ProDimension dim;
+        ProView      view;
+        int          sel;
+        ProPoint3d   pnt;
+        double       w;      /* 估算的文字宽度，用于右边缘对齐 */
+        double       off;    /* 锚点到文字右端的距离：左对齐=w、居中=w/2、右对齐=0 */
+        int          just;   /* 文字对齐方式，只用来打日志 */
+    } items[HALIGN_PICK_MAX];
+
+    ProError        status;
+    ProMdl          drawing;
+    ProSelection   *sels = NULL;
+    int             n_sels = 0, i;
+    ProDimension    dim;
+    ProView         view;
+    ProAsmcomppath  comp_path;
+    ProAsmcomppath *pcmp = NULL;
+    ProMdlType      owner_type;
+    ProDimlocation  dloc = NULL;
+    ProBoolean      has_elbow;
+    ProPoint3d      pnt, np;
+    ProPoint3d      a1, a2;        /* 两个箭头位置，用来判断文字被甩到哪一侧 */
+    int             has_arrows;
+    double          amin, amax;
+    double          elbow_len;
+    double          right_edge, wcur;
+    int             n_got = 0, n_move = 0, n_fail = 0, n_skip = 0;
+
+    (void)command; (void)p_value; (void)p_push_command_data;
+
+    status = HGetDrawing(&drawing);
+    if (status != PRO_TK_NO_ERROR)
+    {
+        HMsg("BALLOON_NO_DRAWING");
+        return 0;
+    }
+
+    HAlignEnvGet((ProDrawing)drawing);
+
+    if (!HSelectItemsF(HALIGN_PICK_MAX, "AlignRight", filters, 1, &sels, &n_sels)
+        || sels == NULL || n_sels <= 0)
+    {
+        HLog("HAlignRight: nothing selected\n");
+        HMsg("ALIGN_NO_SEL");
+        return 0;
+    }
+
+    /* 先把位置全部读出来再动手：边读边改会让基准漂移 */
+    for (i = 0; i < n_sels && n_got < HALIGN_PICK_MAX; i++)
+    {
+        status = ProSelectionModelitemGet(sels[i], &dim);
+        if (status != PRO_TK_NO_ERROR || dim.type != PRO_DIMENSION)
+        {
+            n_skip++;
+            HLog("HAlignRight: sel %d is not a dimension (type=%d) -> skip\n",
+                 i, (int)dim.type);
+            continue;
+        }
+
+        /* 视图来源要挑对：ProSelectionViewGet 对"图纸自身尺寸"经常给一个
+           用不了的值，Display 时直接失败，尺寸就从图面上消失了（实测踩过）。
+           改用 ProDrawingDimensionViewGet——它按"尺寸显示在哪个视图"回答，
+           对图纸尺寸和模型尺寸都适用。 */
+        view = NULL;
+        status = ProDrawingDimensionViewGet((ProDrawing)drawing, &dim, &view);
+        if (status != PRO_TK_NO_ERROR || view == NULL)
+        {
+            view = NULL;
+            ProSelectionViewGet(sels[i], &view);
+        }
+        if (view == NULL)
+        {
+            n_skip++;
+            HLog("HAlignRight: dim id=%d 取不到所属视图 -> skip\n", dim.id);
+            continue;
+        }
+
+        {
+            /* 视图比例只用来核对坐标换算（腿：文字不随视图缩放） */
+            double vscale = 0.0;
+            if (ProDrawingViewScaleGet((ProDrawing)drawing, view, &vscale)
+                == PRO_TK_NO_ERROR)
+                HLog("HAlignRight: dim id=%d view scale=%.5f\n",
+                     dim.id, vscale);
+        }
+
+        dloc       = NULL;
+        owner_type = PRO_MDL_PART;
+        ProMdlTypeGet(dim.owner, &owner_type);
+
+        /* 尺寸属于图纸本身 和 属于模型（3D 带进图纸）两种取法不同，
+           官方示例里就是这么分的 */
+        if (owner_type == PRO_MDL_DRAWING)
+            status = ProDimensionLocationGet(&dim, NULL, (ProDrawing)drawing, &dloc);
+        else
+            status = ProDimensionLocationGet(&dim, view, NULL, &dloc);
+
+        if (status != PRO_TK_NO_ERROR || dloc == NULL)
+        {
+            n_skip++;
+            HLog("HAlignRight: dim id=%d LocationGet -> %d -> skip\n",
+                 dim.id, (int)status);
+            continue;
+        }
+
+        has_elbow = PRO_B_FALSE;
+        elbow_len = 0.0;
+        pnt[0] = pnt[1] = pnt[2] = 0.0;
+        status = ProDimlocationTextGet(dloc, &has_elbow, pnt, &elbow_len);
+
+        /* 同时读一下箭头位置：小尺寸（两条线贴得很近）Creo 会把文字甩到
+           尺寸线外侧，那种情况下锚点含义完全反过来（实测 0.18 / 0.25±0.03
+           两个尺寸 x 相同、画面上却是右端对齐）。用"文字在箭头跨度的哪一侧"
+           来判断，是唯一能从 API 侧区分这两种情况的办法。 */
+        has_arrows = 0;
+        a1[0] = a1[1] = a1[2] = 0.0;
+        a2[0] = a2[1] = a2[2] = 0.0;
+        if (status == PRO_TK_NO_ERROR && has_elbow != PRO_B_TRUE)
+        {
+            if (ProDimlocationArrowsGet(dloc, a1, a2) == PRO_TK_NO_ERROR)
+                has_arrows = 1;
+        }
+        ProDimlocationFree(dloc);
+        dloc = NULL;
+
+        if (status != PRO_TK_NO_ERROR)
+        {
+            n_skip++;
+            HLog("HAlignRight: dim id=%d TextGet -> %d -> skip\n",
+                 dim.id, (int)status);
+            continue;
+        }
+
+        items[n_got].dim = dim;
+        items[n_got].view = view;
+        items[n_got].sel = i;
+        items[n_got].pnt[0] = pnt[0];
+        items[n_got].pnt[1] = pnt[1];
+        items[n_got].pnt[2] = pnt[2];
+        /* 崩过一次，这里先留痕：量宽度之前能打出这行，就说明位置都正常读到了 */
+        HLog("HAlignRight: dim id=%d 位置读好，开始量宽度\n", dim.id);
+        items[n_got].w   = HAlignTextWidth(&dim, (ProDrawing)drawing, view,
+                                            &items[n_got].just);
+
+        /* 锚点判定分两步：
+           1) 先看文字相对尺寸线的位置——文字整块落在箭头跨度左侧外部时，
+              文字是从右端往左排的，锚点=文字右端（off=0）；其余当左端（off=w）。
+           2) 文字样式里明确设了居中/右对齐时，以它为准覆盖。 */
+        items[n_got].off = items[n_got].w;
+        if (has_arrows)
+        {
+            amin = (a1[0] < a2[0]) ? a1[0] : a2[0];
+            amax = (a1[0] < a2[0]) ? a2[0] : a1[0];
+            if (pnt[0] < amin - 0.001)
+                items[n_got].off = 0.0;
+        }
+        switch ((ProTextHrzJustification)items[n_got].just)
+        {
+        case PRO_TEXT_HRZJUST_RIGHT:  items[n_got].off = 0.0; break;
+        case PRO_TEXT_HRZJUST_CENTER: items[n_got].off = items[n_got].w * 0.5; break;
+        default: break;
+        }
+        wcur = items[n_got].w;
+        n_got++;
+
+        HLog("HAlignRight: dim id=%d owner=%d elbow=%d len=%.3f x=%.3f y=%.3f "
+             "w=%.3f off=%.3f just=%d 右端=%.3f%s\n",
+             dim.id, (int)owner_type, (int)has_elbow, elbow_len, pnt[0], pnt[1],
+             wcur, items[n_got - 1].off, items[n_got - 1].just,
+             pnt[0] + items[n_got - 1].off,
+             has_arrows ? ((items[n_got - 1].off < 0.0001 && wcur > 0.0001)
+                           ? " [右端锚]" : (items[n_got - 1].off > wcur * 0.75
+                           ? " [左端锚]" : " [居中锚]")) : " [无箭头信息]");
+    }
+
+    if (n_got <= 0)
+    {
+        HLog("HAlignRight: no movable dimension (skip=%d)\n", n_skip);
+        HMsg("ALIGN_NO_DIM");
+        return 0;
+    }
+
+    /* 右边缘对齐：每个尺寸的文字右端 = 锚点 + off，取最靠右的那条当基准，
+       新锚点 = 基准 - 自己的 off。这样不管锚点落在左端、中心还是右端，
+       算出来的都是同一个右边缘。 */
+    right_edge = items[0].pnt[0] + items[0].off;
+    for (i = 1; i < n_got; i++)
+        if (items[i].pnt[0] + items[i].off > right_edge)
+            right_edge = items[i].pnt[0] + items[i].off;
+
+    HLog("HAlignRight: 右边缘基准=%.3f, n=%d\n", right_edge, n_got);
+
+    /* 动手前先把原始状态记到撤销区，失败的话至少有据可查 */
+    g_align_undo.valid = 0;
+    g_align_undo.n     = n_got;
+    for (i = 0; i < n_got; i++)
+    {
+        g_align_undo.dim[i]    = items[i].dim;
+        g_align_undo.view[i]   = items[i].view;
+        g_align_undo.pnt[i][0] = items[i].pnt[0];
+        g_align_undo.pnt[i][1] = items[i].pnt[1];
+        g_align_undo.pnt[i][2] = items[i].pnt[2];
+    }
+
+    for (i = 0; i < n_got; i++)
+    {
+        int rc;
+
+        /* 右边缘对齐：新锚点 = 基准右边缘 - 自己的锚点偏移 */
+        np[0] = right_edge - items[i].off;
+        np[1] = items[i].pnt[1];
+        np[2] = items[i].pnt[2];
+
+        if (HAlignNear(np[0], items[i].pnt[0]))
+        {
+            HLog("HAlignRight: dim id=%d 已经在位，跳过\n", items[i].dim.id);
+            n_skip++;
+            continue;
+        }
+
+        /* 图纸自身尺寸没有装配路径，传 NULL；模型尺寸才需要它 */
+        pcmp = NULL;
+        owner_type = PRO_MDL_PART;
+        ProMdlTypeGet(items[i].dim.owner, &owner_type);
+        if (owner_type != PRO_MDL_DRAWING
+            && ProSelectionAsmcomppathGet(sels[items[i].sel], &comp_path)
+               == PRO_TK_NO_ERROR)
+            pcmp = &comp_path;
+
+        rc = HAlignMoveOne((ProDrawing)drawing, &items[i].dim, items[i].view,
+                           pcmp, np, items[i].pnt);
+
+        if (rc == 0)
+        {
+            n_move++;
+            HLog("HAlignRight: dim id=%d %.3f -> %.3f (w=%.3f)\n",
+                 items[i].dim.id, items[i].pnt[0], np[0], items[i].w);
+        }
+        else
+        {
+            n_fail++;
+            HLog("HAlignRight: dim id=%d 失败 rc=%d\n", items[i].dim.id, rc);
+        }
+    }
+
+    g_align_undo.valid = 1;
+
+    /* ★ 只 Repaint 等于"点了没反应"——必须重生成视图。这是本插件的老坑，
+       公差刷子和 ★ 标记都踩过（见 HKeyDimRun 那段注释）。用户实测：改完
+       不重生成，图面保持旧样子，点一下尺寸才刷新。 */
+    {
+        int j, dup;
+        for (i = 0; i < n_got; i++)
+        {
+            if (items[i].view == NULL)
+                continue;
+            dup = 0;
+            for (j = 0; j < i; j++)
+                if (items[j].view == items[i].view)
+                {
+                    dup = 1;
+                    break;
+                }
+            if (dup)
+                continue;
+            status = ProDrawingViewRegenerate((ProDrawing)drawing, items[i].view);
+            HLog("HAlignRight: view regenerate -> %d\n", (int)status);
+        }
+    }
+
+    ProWindowRepaint(PRO_VALUE_UNUSED);
+    ProWindowRefresh(PRO_VALUE_UNUSED);
+
+    HLog("HAlignRight: done moved=%d failed=%d skipped=%d\n",
+         n_move, n_fail, n_skip);
+    HMsg(n_move > 0 ? "ALIGN_DONE" : "ALIGN_FAIL");
+    return 0;
+}
+
+/*---------------------------------------------------------------------*\
+  球标竖对齐：把图面上所有带编号的球标排到同一条竖线上（只改 X，Y 不动）
+
+  ★ 作用范围跟着选择集走（2026-11-13 第二次改，用户明确要求）：
+      · 选中 2 个及以上球标 -> 【只对齐选中的这些】，其他球标一个都不动，
+        基准取选中的里面最靠左的那个；
+      · 只选中 1 个          -> 以它为基准，把全部球标都挪过来；
+      · 什么都没选          -> 对齐全部球标，基准取最靠左的那个。
+    前两版分别是「一律取最左」和「选中项只当基准、范围仍是全部」，都被用户否了。
+  ★ 球标是【符号实例】ProDtlsyminst，SDK 里没有 Move 接口，只能改它的
+    附着：解出原来的 FREE 附着点，把 x 换掉，重新塞回去，再走
+    Erase -> Modify -> Show 提交（和「球标重编号」同一套提交方式）。
+  ★ 附着类型不是 FREE 的（带引线的）一律跳过，不碰 —— 改错了会丢引线。
+  ★ 撤销：记下原 x，点「撤销对齐」恢复，只在本次会话有效。
+\*---------------------------------------------------------------------*/
+
+#define HBV_MAX 200
+
+typedef struct
+{
+    ProDtlsyminst inst;
+    double        x, y;        /* 当前位置 */
+    double        ox, oy;      /* 原位置（撤销用） */
+} HBvItem;
+
+static HBvItem g_bv_undo[HBV_MAX];
+static int     g_bv_undo_valid = 0;
+static int     g_bv_undo_n = 0;
+
+/* 读当前选择集里被选中的符号实例 id。
+   ★ 必须【在收集球标之前】调用：后面的 ProDrawingDtlsyminstsCollect 等操作
+     有可能把选择缓冲清掉，那时再读就是空的。
+   ★ 不判 type：ProModelitem.id 与球标集合做匹配，天然只会命中符号实例，
+     不会把同时选中的尺寸、视图误当成球标。 */
+static int HBvSelIdsGet(int *ids, int max)
+{
+    ProSelection *sels = NULL;
+    ProModelitem  item;
+    ProError      st;
+    int           n = 0, i, k = 0;
+
+    if (max <= 0)
+        return 0;
+
+    st = ProSelbufferSelectionsGet(&sels);
+    if (st != PRO_TK_NO_ERROR || sels == NULL)
+    {
+        HLog("HAlignBalloonV: selbuffer 为空 (st=%d)\n", (int)st);
+        return 0;
+    }
+
+    ProArraySizeGet((ProArray)sels, &n);
+    for (i = 0; i < n && k < max; i++)
+    {
+        if (ProSelectionModelitemGet(sels[i], &item) != PRO_TK_NO_ERROR)
+            continue;
+        ids[k++] = item.id;
+    }
+    ProSelectionarrayFree(sels);
+
+    HLog("HAlignBalloonV: selbuffer n=%d，记下 %d 个 id\n", n, k);
+    return k;
+}
+
+/* 把「选择集里命中的球标」挑出来放到 items 前部，返回命中个数。
+   调用方据此决定作用范围：>=2 就只处理前 n_pick 个，1 个则拿它当基准。
+   ★ 必须去重：选择集偶尔会出现同一个实例重复出现，重复会让 n_got 虚高、
+     同一个球标被算两次宽度（对齐时看不出，日志会重复同一编号）。 */
+static int HBvPickSel(HBvItem *items, int n_got, const int *sel_ids, int n_sel)
+{
+    static HBvItem picked[HBV_MAX];
+    int            n_pick = 0, i, j, k;
+
+    if (n_sel <= 0 || n_got <= 0)
+        return 0;
+
+    for (i = 0; i < n_sel && n_pick < HBV_MAX; i++)
+    {
+        for (j = 0; j < n_got; j++)
+        {
+            int dup = 0;
+
+            if (items[j].inst.id != sel_ids[i])
+                continue;
+            for (k = 0; k < n_pick; k++)
+                if (picked[k].inst.id == items[j].inst.id)
+                {
+                    dup = 1;
+                    break;
+                }
+            if (!dup)
+                picked[n_pick++] = items[j];
+            break;
+        }
+    }
+
+    for (i = 0; i < n_pick; i++)
+        items[i] = picked[i];
+    return n_pick;
+}
+
+/* 读球标位置 = 它的附着点（FREE 附着点的 location 就是球心） */
+static ProError HBvPosGet(ProDtlsyminst *inst, double *px, double *py)
+{
+    ProDtlsyminstdata data = NULL;
+    ProDtlattach       att = NULL;
+    ProDtlattachType   type = PRO_DTLATTACHTYPE_FREE;
+    ProView            view = NULL;
+    ProVector          loc;
+    ProSelection       apt = NULL;
+    ProError           st;
+
+    if (ProDtlsyminstDataGet(inst, PRODISPMODE_NUMERIC, &data) != PRO_TK_NO_ERROR
+        || data == NULL)
+        return PRO_TK_GENERAL_ERROR;
+
+    st = ProDtlsyminstdataAttachmentGet(data, &att);
+    if (st != PRO_TK_NO_ERROR || att == NULL)
+        return PRO_TK_GENERAL_ERROR;
+
+    st = ProDtlattachGet(att, &type, &view, loc, &apt);
+    if (st != PRO_TK_NO_ERROR)
+        return PRO_TK_GENERAL_ERROR;
+
+    /* PARAMETRIC 的 location 不可靠（头文件只说 FREE/OFFSET 有效），放弃 */
+    if (type != PRO_DTLATTACHTYPE_FREE && type != PRO_DTLATTACHTYPE_OFFSET)
+        return PRO_TK_GENERAL_ERROR;
+
+    *px = loc[0];
+    *py = loc[1];
+    return PRO_TK_NO_ERROR;
+}
+
+/* 把球标移到 x = newx（y 不动） */
+static ProError HBvMove(ProDtlsyminst *inst, double newx)
+{
+    ProDtlsyminstdata data = NULL;
+    ProDtlattach       att = NULL, newatt = NULL;
+    ProDtlattachType   type = PRO_DTLATTACHTYPE_FREE;
+    ProView            view = NULL;
+    ProVector          loc;
+    ProSelection       apt = NULL;
+    ProError           st;
+
+    if (ProDtlsyminstDataGet(inst, PRODISPMODE_NUMERIC, &data) != PRO_TK_NO_ERROR
+        || data == NULL)
+    {
+        HLog("HBvMove: DataGet FAILED\n");
+        return PRO_TK_GENERAL_ERROR;
+    }
+
+    st = ProDtlsyminstdataAttachmentGet(data, &att);
+    if (st != PRO_TK_NO_ERROR || att == NULL)
+    {
+        HLog("HBvMove: AttachmentGet -> %d\n", (int)st);
+        return PRO_TK_GENERAL_ERROR;
+    }
+
+    st = ProDtlattachGet(att, &type, &view, loc, &apt);
+    if (st != PRO_TK_NO_ERROR)
+    {
+        HLog("HBvMove: DtlattachGet -> %d\n", (int)st);
+        return PRO_TK_GENERAL_ERROR;
+    }
+
+    /* FREE 和 OFFSET 的 location 才是位置；PARAMETRIC 不看 location，
+       强改会丢引线/丢参照，直接跳过 */
+    if (type != PRO_DTLATTACHTYPE_FREE && type != PRO_DTLATTACHTYPE_OFFSET)
+    {
+        HLog("HBvMove: 附着类型=%d 不是 FREE/OFFSET，跳过\n", (int)type);
+        return PRO_TK_GENERAL_ERROR;
+    }
+
+    loc[0] = newx;
+    st = ProDtlattachAlloc(type, view, loc,
+                           (type == PRO_DTLATTACHTYPE_FREE) ? NULL : apt,
+                           &newatt);
+    if (st != PRO_TK_NO_ERROR || newatt == NULL)
+    {
+        HLog("HBvMove: attachAlloc -> %d\n", (int)st);
+        return PRO_TK_GENERAL_ERROR;
+    }
+
+    st = ProDtlsyminstdataAttachmentSet(data, newatt);
+    ProDtlattachFree(newatt);          /* 已被复制，立刻释放 */
+    if (st != PRO_TK_NO_ERROR)
+    {
+        HLog("HBvMove: AttachmentSet -> %d\n", (int)st);
+        return PRO_TK_GENERAL_ERROR;
+    }
+
+    ProDtlsyminstErase(inst);
+    st = ProDtlsyminstModify(inst, data);
+    ProDtlsyminstShow(inst);
+    if (st != PRO_TK_NO_ERROR)
+    {
+        HLog("HBvMove: Modify -> %d\n", (int)st);
+        return PRO_TK_GENERAL_ERROR;
+    }
+    return PRO_TK_NO_ERROR;
+}
+
+static int HBvUndoRun(ProMdl drawing)
+{
+    int i, n_ok = 0, n_bad = 0;
+    double x, y;
+
+    (void)drawing;
+
+    for (i = 0; i < g_bv_undo_n; i++)
+    {
+        if (HBvMove(&g_bv_undo[i].inst, g_bv_undo[i].ox) == PRO_TK_NO_ERROR)
+        {
+            n_ok++;
+            if (HBvPosGet(&g_bv_undo[i].inst, &x, &y) == PRO_TK_NO_ERROR)
+                HLog("HBvUndo: balloon -> x=%.3f y=%.3f\n", x, y);
+        }
+        else
+        {
+            n_bad++;
+        }
+    }
+
+    ProWindowRepaint(PRO_VALUE_UNUSED);
+    ProWindowRefresh(PRO_VALUE_UNUSED);
+    HLog("HBvUndo: ok=%d bad=%d\n", n_ok, n_bad);
+    if (n_ok > 0)
+    {
+        g_bv_undo_valid = 0;
+        HMsg("ALIGN_UNDO_DONE");
+        return 0;
+    }
+    HMsg("ALIGN_UNDO_FAIL");
+    return 0;
+}
+
+static uiCmdAccessState HAlignBalloonAccess(uiCmdAccessMode access_mode)
+{
+    (void)access_mode;
+    return ACCESS_AVAILABLE;
+}
+
+static int HAlignBalloonVAct(uiCmdCmdId command, uiCmdValue *p_value,
+                             void *p_push_command_data)
+{
+    static HBvItem items[HBV_MAX];
+
+    ProError        status;
+    ProMdl          drawing;
+    ProDtlsyminst  *insts = NULL;
+    int             n = 0, i, n_got = 0, n_move = 0, n_fail = 0, n_skip = 0;
+    double          base_x = 0.0, x = 0.0, y = 0.0;
+    int             base_no = 0;
+    int             sel_ids[128];
+    int             n_sel = 0, n_pick = 0;
+    const char     *base_src = "最左";
+
+    (void)command; (void)p_value; (void)p_push_command_data;
+
+    status = HGetDrawing(&drawing);
+    if (status != PRO_TK_NO_ERROR)
+    {
+        HMsg("BALLOON_NO_DRAWING");
+        return 0;
+    }
+
+    /* ★ 先读选择集：用户可能已经选中了要当基准的那个球标 */
+    n_sel = HBvSelIdsGet(sel_ids, 128);
+
+    status = ProDrawingDtlsyminstsCollect((ProDrawing)drawing,
+                                          PRO_VALUE_UNUSED, &insts);
+    if (status != PRO_TK_NO_ERROR || insts == NULL)
+    {
+        HMsg("BV_NO_BALLOON");
+        return 0;
+    }
+    ProArraySizeGet((ProArray)insts, &n);
+    if (n <= 0)
+    {
+        ProArrayFree((ProArray*)&insts);
+        HMsg("BV_NO_BALLOON");
+        return 0;
+    }
+
+    /* 只认「带编号的球标」：图纸上可能还有别的符号实例（粗糙度、焊接符号等），
+       不能一把抓过来对齐。HBalloonNumberGet 就是球标编号的读法。 */
+    for (i = 0; i < n && n_got < HBV_MAX; i++)
+    {
+        int num = HBalloonNumberGet(&insts[i]);
+
+        if (num <= 0)
+        {
+            n_skip++;
+            continue;
+        }
+        if (HBvPosGet(&insts[i], &x, &y) != PRO_TK_NO_ERROR)
+        {
+            n_skip++;
+            HLog("HAlignBalloonV: 编号%d 读不到位置 -> skip\n", num);
+            continue;
+        }
+
+        items[n_got].inst = insts[i];
+        items[n_got].x = x;
+        items[n_got].y = y;
+        items[n_got].ox = x;
+        items[n_got].oy = y;
+        n_got++;
+        HLog("HAlignBalloonV: 编号%d x=%.3f y=%.3f\n", num, x, y);
+    }
+    ProArrayFree((ProArray*)&insts);
+
+    if (n_got < 2)
+    {
+        HLog("HAlignBalloonV: 可对齐的球标只有 %d 个\n", n_got);
+        HMsg("BV_NO_BALLOON");
+        return 0;
+    }
+
+    /* ★ 选中了球标就只动选中的这些，其他球标一律不碰 */
+    n_pick = HBvPickSel(items, n_got, sel_ids, n_sel);
+    if (n_pick >= 2)
+    {
+        HLog("HAlignBalloonV: 圈定作用范围 = 选中的 %d 个球标（共 %d 个，其余不动）\n",
+             n_pick, n_got);
+        n_got = n_pick;          /* 选中的已经挪到 items 前部 */
+    }
+    else if (n_pick == 1)
+    {
+        HLog("HAlignBalloonV: 只选中 1 个球标，以它为基准对齐全部 %d 个\n", n_got);
+    }
+
+    /* 基准：优先用用户选中的球标（选中多个取其中 x 最小的，结果可预期）；
+       一个都没选，才退回最靠左的那个。 */
+    base_no = -1;
+    for (i = 0; i < n_sel; i++)
+    {
+        int j;
+
+        for (j = 0; j < n_got; j++)
+            if (items[j].inst.id == sel_ids[i]
+                && (base_no < 0 || items[j].x < base_x))
+            {
+                base_no = j;
+                base_x  = items[j].x;
+            }
+    }
+    if (base_no >= 0)
+    {
+        base_src = "选中";
+        HLog("HAlignBalloonV: 基准=选中的球标 x=%.3f（选中 %d 项，处理 %d 个）\n",
+             base_x, n_sel, n_got);
+    }
+    else
+    {
+        base_x  = items[0].x;
+        base_no = 0;
+        for (i = 1; i < n_got; i++)
+            if (items[i].x < base_x)
+            {
+                base_x  = items[i].x;
+                base_no = i;
+            }
+        if (n_sel > 0)
+            HLog("HAlignBalloonV: 选中的 %d 项里没有球标，基准退回最左\n", n_sel);
+        HLog("HAlignBalloonV: 基准=最左的球标 x=%.3f（球标 %d 个）\n",
+             base_x, n_got);
+    }
+
+    /* 记撤销 */
+    g_bv_undo_n = n_got;
+    for (i = 0; i < n_got; i++)
+        g_bv_undo[i] = items[i];
+    g_bv_undo_valid = 1;
+    g_align_undo.valid = 0;            /* 撤销按钮优先撤这一次 */
+
+    for (i = 0; i < n_got; i++)
+    {
+        if (HAlignNear(items[i].x, base_x))
+            continue;
+
+        if (HBvMove(&items[i].inst, base_x) != PRO_TK_NO_ERROR)
+        {
+            n_fail++;
+            HLog("HAlignBalloonV: 第%d个 %.3f -> %.3f 失败\n",
+                 i + 1, items[i].x, base_x);
+            continue;
+        }
+
+        /* 读完再确认：Creo 有时候不认帐，读了才知道真动没动 */
+        if (HBvPosGet(&items[i].inst, &x, &y) == PRO_TK_NO_ERROR
+            && HAlignNear(x, base_x))
+        {
+            n_move++;
+            HLog("HAlignBalloonV: 第%d个 %.3f -> %.3f OK\n",
+                 i + 1, items[i].x, x);
+        }
+        else
+        {
+            n_fail++;
+            HLog("HAlignBalloonV: 第%d个 移到 %.3f，读回来 x=%.3f，没生效\n",
+                 i + 1, base_x, x);
+        }
+    }
+
+    ProWindowRepaint(PRO_VALUE_UNUSED);
+    ProWindowRefresh(PRO_VALUE_UNUSED);
+
+    HLog("HAlignBalloonV: done moved=%d failed=%d skip=%d 基准来源=%s\n",
+         n_move, n_fail, n_skip, base_src);
+    HMsg(n_move > 0 ? "BV_DONE" : "BV_FAIL");
+    return 0;
+}
+
+/*---------------------------------------------------------------------*\
+  撤销对齐：把上一次对齐的尺寸挪回原来的位置
+  没有这一步的话，用户只能手工一个个拖回去（Ctrl+Z 不管用）
+\*---------------------------------------------------------------------*/
+static int HAlignUndoAct(uiCmdCmdId command, uiCmdValue *p_value,
+                         void *p_push_command_data)
+{
+    ProMdl     drawing;
+    ProPoint3d np;
+    int        i, n_ok = 0, n_bad = 0;
+
+    (void)command; (void)p_value; (void)p_push_command_data;
+
+    if (!g_align_undo.valid || g_align_undo.n <= 0)
+    {
+        /* 没有尺寸对齐记录时，看看是不是刚做过球标竖对齐 */
+        if (g_bv_undo_valid && g_bv_undo_n > 0)
+        {
+            if (HGetDrawing(&drawing) != PRO_TK_NO_ERROR)
+            {
+                HMsg("BALLOON_NO_DRAWING");
+                return 0;
+            }
+            return HBvUndoRun(drawing);
+        }
+        HMsg("ALIGN_UNDO_EMPTY");
+        return 0;
+    }
+
+    if (HGetDrawing(&drawing) != PRO_TK_NO_ERROR)
+    {
+        HMsg("BALLOON_NO_DRAWING");
+        return 0;
+    }
+
+    for (i = 0; i < g_align_undo.n; i++)
+    {
+        ProPoint3d cur;
+        int rc;
+
+        np[0] = g_align_undo.pnt[i][0];
+        np[1] = g_align_undo.pnt[i][1];
+        np[2] = g_align_undo.pnt[i][2];
+
+        /* 已经是原位的就跳过，免得白折腾一遍 */
+        if (HAlignReadPos((ProDrawing)drawing, &g_align_undo.dim[i],
+                          g_align_undo.view[i], cur) == PRO_TK_NO_ERROR
+            && HAlignNear(cur[0], np[0]) && HAlignNear(cur[1], np[1]))
+        {
+            n_ok++;
+            continue;
+        }
+
+        rc = HAlignMoveOne((ProDrawing)drawing, &g_align_undo.dim[i],
+                           g_align_undo.view[i], NULL, np, cur);
+
+        if (rc == 0)
+        {
+            n_ok++;
+            HLog("HAlignUndo: dim id=%d restored to %.3f, %.3f\n",
+                 g_align_undo.dim[i].id, np[0], np[1]);
+        }
+        else
+        {
+            n_bad++;
+            HLog("HAlignUndo: dim id=%d 恢复失败 rc=%d\n",
+                 g_align_undo.dim[i].id, rc);
+        }
+    }
+
+    /* 撤销同样要重生成视图，否则图面还停在移动后的样子 */
+    {
+        int j;
+        for (i = 0; i < g_align_undo.n; i++)
+        {
+            if (g_align_undo.view[i] == NULL)
+                continue;
+            for (j = 0; j < i; j++)
+                if (g_align_undo.view[j] == g_align_undo.view[i])
+                    break;
+            if (j < i)
+                continue;
+            HLog("HAlignUndo: view regenerate -> %d\n",
+                 (int)ProDrawingViewRegenerate((ProDrawing)drawing,
+                                               g_align_undo.view[i]));
+        }
+    }
+
+    ProWindowRepaint(PRO_VALUE_UNUSED);
+    ProWindowRefresh(PRO_VALUE_UNUSED);
+
+    HLog("HAlignUndo: done ok=%d bad=%d\n", n_ok, n_bad);
+    if (n_ok > 0)
+    {
+        g_align_undo.valid = 0;
+        HMsg("ALIGN_UNDO_DONE");
+    }
+    else
+    {
+        HMsg("ALIGN_UNDO_FAIL");
+    }
     return 0;
 }
 
@@ -10429,6 +11760,12 @@ static void HProbeNativeCmds(void)
     }
 }
 
+#ifdef H_LOCAL_EXT
+/* 本机专用扩展（h_local.inc）：文件不随仓库分发，缺失时整段功能不参与编译。 */
+#include "h_local.inc"
+#endif
+
+
 int user_initialize(
     int    argc,
     char  *argv[],
@@ -10439,6 +11776,9 @@ int user_initialize(
     ProError    status;
     uiCmdCmdId  cmd_add, cmd_insert, cmd_renum, cmd_delete, cmd_export, cmd_dynaview;
     uiCmdCmdId  cmd_tolbrush;
+    uiCmdCmdId  cmd_alignright;
+    uiCmdCmdId  cmd_alignundo;
+    uiCmdCmdId  cmd_alignbalv;
     uiCmdCmdId  cmd_techreq;
     uiCmdCmdId  cmd_keydim;
     uiCmdCmdId  cmd_keydimc;
@@ -10451,6 +11791,9 @@ int user_initialize(
     uiCmdCmdId  cmd_openviewinplace, cmd_open3d;
     uiCmdCmdId  cmd_viewnormal, cmd_eqcrv;
     uiCmdCmdId  cmd_stdlib;
+#ifdef H_LOCAL_EXT
+    uiCmdCmdId  cmd_aux;
+#endif
     ProFileName msgfile;
     int         i;
     char        helpkey[PRO_LINE_SIZE];
@@ -10527,6 +11870,33 @@ int user_initialize(
     status = ProCmdActionAdd(CMD_TOLBRUSH, (uiCmdCmdActFn)HTolBrushAct,
         uiProe2ndImmediate, HTolBrushAccess, PRO_B_TRUE, PRO_B_FALSE, &cmd_tolbrush);
     HLog("ProCmdActionAdd(TolBrush) -> %d\n", (int)status);
+    if (status != PRO_TK_NO_ERROR)
+    {
+        ProStringToWstring(errbuf, "H: fail to add command");
+        return -1;
+    }
+    status = ProCmdActionAdd(CMD_ALIGNRIGHT, (uiCmdCmdActFn)HAlignRightAct,
+        uiProe2ndImmediate, HAlignRightAccess, PRO_B_TRUE, PRO_B_FALSE,
+        &cmd_alignright);
+    HLog("ProCmdActionAdd(AlignRight) -> %d\n", (int)status);
+    if (status != PRO_TK_NO_ERROR)
+    {
+        ProStringToWstring(errbuf, "H: fail to add command");
+        return -1;
+    }
+    status = ProCmdActionAdd(CMD_ALIGNBALV, (uiCmdCmdActFn)HAlignBalloonVAct,
+        uiProe2ndImmediate, HAlignBalloonAccess, PRO_B_TRUE, PRO_B_FALSE,
+        &cmd_alignbalv);
+    HLog("ProCmdActionAdd(AlignBalloonV) -> %d\n", (int)status);
+    if (status != PRO_TK_NO_ERROR)
+    {
+        ProStringToWstring(errbuf, "H: fail to add command");
+        return -1;
+    }
+    status = ProCmdActionAdd(CMD_ALIGNUNDO, (uiCmdCmdActFn)HAlignUndoAct,
+        uiProe2ndImmediate, HAlignRightAccess, PRO_B_TRUE, PRO_B_FALSE,
+        &cmd_alignundo);
+    HLog("ProCmdActionAdd(AlignUndo) -> %d\n", (int)status);
     if (status != PRO_TK_NO_ERROR)
     {
         ProStringToWstring(errbuf, "H: fail to add command");
@@ -10692,6 +12062,16 @@ int user_initialize(
         ProStringToWstring(errbuf, "H: fail to add command");
         return -1;
     }
+#ifdef H_LOCAL_EXT
+    status = ProCmdActionAdd(CMD_AUX, (uiCmdCmdActFn)HLocalAct,
+        uiProe2ndImmediate, HLocalAccess, PRO_B_TRUE, PRO_B_FALSE, &cmd_aux);
+    HLog("ProCmdActionAdd(Aux       ) -> %d\n", (int)status);
+    if (status != PRO_TK_NO_ERROR)
+    {
+        ProStringToWstring(errbuf, "H: fail to add command");
+        return -1;
+    }
+#endif
     status = ProCmdActionAdd(CMD_OPENWORKDIR, (uiCmdCmdActFn)HOpenWorkDirAct,
         uiProe2ndImmediate, HExportAccess, PRO_B_TRUE, PRO_B_FALSE, &cmd_openworkdir);
     HLog("ProCmdActionAdd(OpenWorkDir) -> %d\n", (int)status);
@@ -10821,10 +12201,16 @@ int user_initialize(
             { &cmd_openinplace,    "h_openinplace.png"    },
             { &cmd_eqcrv,          "h_eqcrv.png"          },
             { &cmd_stdlib,         "h_stdlib.png"         },
+#ifdef H_LOCAL_EXT
+            { &cmd_aux,         "h_aux.png"         },
+#endif
             /* 工程图 */
             { &cmd_openviewinplace,"h_openviewinplace.png"},
             { &cmd_open3d,         "h_open3d.png"         },
             { &cmd_tolbrush,       "h_tolbrush.png"       },
+            { &cmd_alignright,     "h_alignright.png"     },
+            { &cmd_alignundo,      "h_alignundo.png"      },
+            { &cmd_alignbalv,      "h_alignbalv.png"      },
             { &cmd_techreq,        "h_techreq.png"        },
             { &cmd_dynaview,       "h_dynaview.png"       },
             { &cmd_keydim,         "h_keydim.png"         },
@@ -10882,6 +12268,12 @@ int user_initialize(
         HLog("ProCmdDesignate(DynaView) -> %d\n", (int)status);
         status = ProCmdDesignate(cmd_tolbrush, CMD_TOLBRUSH, CMD_TOLBRUSH ".Help", cmd_desc, msgfile);
         HLog("ProCmdDesignate(TolBrush) -> %d\n", (int)status);
+        status = ProCmdDesignate(cmd_alignright, CMD_ALIGNRIGHT, CMD_ALIGNRIGHT ".Help", cmd_desc, msgfile);
+        HLog("ProCmdDesignate(AlignRight) -> %d\n", (int)status);
+        status = ProCmdDesignate(cmd_alignundo, CMD_ALIGNUNDO, CMD_ALIGNUNDO ".Help", cmd_desc, msgfile);
+        HLog("ProCmdDesignate(AlignUndo)  -> %d\n", (int)status);
+        status = ProCmdDesignate(cmd_alignbalv, CMD_ALIGNBALV, CMD_ALIGNBALV ".Help", cmd_desc, msgfile);
+        HLog("ProCmdDesignate(AlignBalloonV) -> %d\n", (int)status);
         status = ProCmdDesignate(cmd_techreq, CMD_TECHREQ, CMD_TECHREQ ".Help", cmd_desc, msgfile);
         HLog("ProCmdDesignate(TechReq)  -> %d\n", (int)status);
         status = ProCmdDesignate(cmd_keydim, CMD_KEYDIM, CMD_KEYDIM ".Help", cmd_desc, msgfile);
@@ -10934,6 +12326,10 @@ int user_initialize(
         HLog("ProCmdDesignate(EqCurve    ) -> %d\n", (int)status);
         status = ProCmdDesignate(cmd_stdlib, CMD_STDLIB, CMD_STDLIB ".Help", cmd_desc, msgfile);
         HLog("ProCmdDesignate(StdLib    ) -> %d\n", (int)status);
+#ifdef H_LOCAL_EXT
+        status = ProCmdDesignate(cmd_aux, CMD_AUX, CMD_AUX ".Help", cmd_desc, msgfile);
+        HLog("ProCmdDesignate(Aux       ) -> %d\n", (int)status);
+#endif
         status = ProCmdDesignate(cmd_batchbackup, CMD_BATCHBACKUP, CMD_BATCHBACKUP ".Help", cmd_desc, msgfile);
         HLog("ProCmdDesignate(BatchBackup) -> %d\n", (int)status);
         for (i = 0; i < H_SCALE_COUNT; i++)
@@ -10983,6 +12379,11 @@ int user_initialize(
                  status == PRO_TK_E_IN_USE    ? "  [already loaded - OK]" : "");
         }
     }
+
+#ifdef H_LOCAL_EXT
+    /* 4. 隐蔽入口：注册全局热键（Ctrl+Alt+R），功能区不留按钮 */
+    HReadHotInit();
+#endif
 
     HLog("user_initialize done.\n");
     return 0;
