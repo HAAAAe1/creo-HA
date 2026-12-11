@@ -2,7 +2,7 @@
 Click a position on the drawing to place a balloon; the number increments automatically. Middle/right button or Esc to finish.
 #
 BALLOON_PICK_MORE
-Click to place another balloon. Middle/right button or Esc to finish.
+Select the next dimension, then click a position to place its balloon. Middle/right button or Esc to finish.
 #
 BALLOON_ADD_MULTI_OK
 Continuous placement finished.
@@ -42,6 +42,18 @@ Add Balloon
 #
 H_AddBalloon.Help
 Click positions on the drawing to place balloons; the number increments automatically (1,2,3...). Keep clicking to place several in a row; middle/right button or Esc finishes. Zoom and pan work as usual while picking.
+#
+H_BalloonFromDim
+Balloon From Dimension
+#
+H_BalloonFromDim.Help
+Select a dimension first, then click this button and click a position on the drawing. The balloon rotates to the same angle as the dimension text (taken from the dimension line direction). One dimension -> one balloon: after placing it, you pick the next dimension and place the next balloon. Middle/right button or Esc finishes.
+#
+BFD_NEED_DIM
+Select a dimension first, then run this command.
+#
+BFD_DONE
+Balloon placed at the dimension angle.
 #
 H_InsertBalloon
 Insert Balloon
@@ -890,13 +902,43 @@ H_AlignBalloonV
 Align Balloons Vertically
 #
 H_AlignBalloonV.Help
-Line up numbered balloons on one vertical line. Select the balloons you want to line up and only those are moved; the reference is the left-most one among them. If you select just one balloon, all balloons move to it. With nothing selected, all balloons are lined up on the left-most one. Only X changes, Y stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
+Line up numbered balloons on one vertical line. Select the balloons you want to line up and only those are moved; the reference is the left-most one among them. If you select just one balloon, all balloons move to it. Nothing happens when no balloon is selected. Only X changes, Y stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
 #
 BV_NO_BALLOON
 No numbered balloons on this sheet, or fewer than 2 of them.
+#
+BV_NEED_SEL
+Select the balloons you want to line up first, then run this command.
+#
+BV_NEED_TWO
+At least two balloons must be selected.
 #
 BV_DONE
 Balloons line up in one column. Use the Undo Align button to restore.
 #
 BV_FAIL
+Balloons could not be moved. See h_load.log for details.
+#
+H_AlignHorz
+Align Horizontally
+#
+H_AlignHorz.Help
+Select several drawing dimensions first, then click this button: their text is moved onto one horizontal line, using the top-most one as the reference. Only the Y position changes; X stays where it is. Dimensions with a jogged leader may refuse to move vertically; those are put back where they were instead of being left half-moved. Use the Undo Align button to restore.
+#
+ALIGN_H_DONE
+Aligned to one horizontal line. Creo Ctrl+Z cannot undo this; use the Undo Align button instead.
+#
+H_AlignBalloonH
+Align Balloons Horizontally
+#
+H_AlignBalloonH.Help
+Line up numbered balloons on one horizontal line. Select the balloons you want to line up and only those are moved; the reference is the top-most one among them. If you select just one balloon, all balloons move to it. Nothing happens when no balloon is selected. Only Y changes, X stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
+#
+BH_NEED_SEL
+Select the balloons you want to line up first, then run this command.
+#
+BH_DONE
+Balloons line up in one row. Use the Undo Align button to restore.
+#
+BH_FAIL
 Balloons could not be moved. See h_load.log for details.

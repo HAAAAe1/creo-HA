@@ -3,8 +3,8 @@ Click a position on the drawing to place a balloon; the number increments automa
 点击图纸位置放置球标，编号自动递增；按中键、右键或 Esc 结束。
 #
 BALLOON_PICK_MORE
-Click to place another balloon. Middle/right button or Esc to finish.
-继续点击放置下一个球标；按中键、右键或 Esc 结束。
+Select the next dimension, then click a position to place its balloon. Middle/right button or Esc to finish.
+再选下一个尺寸，然后点位置放球标；按中键、右键或 Esc 结束。
 #
 BALLOON_ADD_MULTI_OK
 Continuous placement finished.
@@ -57,6 +57,22 @@ Add Balloon
 H_AddBalloon.Help
 Click positions on the drawing to place balloons; the number increments automatically (1,2,3...). Keep clicking to place several in a row; middle/right button or Esc finishes. Zoom and pan work as usual while picking.
 在工程图上点击位置放置球标，编号自动递增（1、2、3…），可连续点击连续放置；按中键、右键或 Esc 结束。拾取过程中滚轮缩放、中键平移照常可用
+#
+H_BalloonFromDim
+Balloon From Dimension
+按尺寸放球标
+#
+H_BalloonFromDim.Help
+Select a dimension first, then click this button and click a position on the drawing. The balloon rotates to the same angle as the dimension text (taken from the dimension line direction). One dimension -> one balloon: after placing it, you pick the next dimension and place the next balloon. Middle/right button or Esc finishes.
+先选中一个尺寸，再点这个按钮，然后在图上点放置位置。球标会按该尺寸的文字角度摆放（角度取自尺寸线方向）。一次一个：放完自动回到选尺寸，选下一个尺寸再放下一颗；中键、右键或 Esc 结束
+#
+BFD_NEED_DIM
+Select a dimension first, then run this command.
+请先选中一个尺寸，再点这个按钮。
+#
+BFD_DONE
+Balloon placed at the dimension angle.
+球标已按尺寸角度放置。
 #
 H_InsertBalloon
 Insert Balloon
@@ -1157,17 +1173,57 @@ Align Balloons Vertically
 球标竖对齐
 #
 H_AlignBalloonV.Help
-Line up numbered balloons on one vertical line. Select the balloons you want to line up and only those are moved; the reference is the left-most one among them. If you select just one balloon, all balloons move to it. With nothing selected, all balloons are lined up on the left-most one. Only X changes, Y stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
-把带编号的球标排到同一条竖线上。先选中要排的那几个球标，就只动这几个，基准取它们里面最靠左的一个；只选中 1 个时，全部球标都挪到它这一列；什么都不选则对齐全部球标。只改 X，Y 不动。带引线的球标（附着类型不是 FREE）会跳过，以免丢引线。要还原请点「撤销对齐」。
+Line up numbered balloons on one vertical line. Select the balloons you want to line up and only those are moved; the reference is the left-most one among them. If you select just one balloon, all balloons move to it. Nothing happens when no balloon is selected. Only X changes, Y stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
+把带编号的球标排到同一条竖线上。先选中要排的那几个球标，就只动这几个，基准取它们里面最靠左的一个；只选中 1 个时，全部球标都挪到它这一列；一个球标都没选时不会执行，会提示先选中。只改 X，Y 不动。带引线的球标（附着类型不是 FREE）会跳过，以免丢引线。要还原请点「撤销对齐」。
 #
 BV_NO_BALLOON
 No numbered balloons on this sheet, or fewer than 2 of them.
 这张图纸上没有球标，或者可对齐的球标不到 2 个。
+#
+BV_NEED_SEL
+Select the balloons you want to line up first, then run this command.
+请先选中要排成一列的球标，再点这个按钮。
+#
+BV_NEED_TWO
+At least two balloons must be selected.
+请至少选中两个球标再对齐。
 #
 BV_DONE
 Balloons line up in one column. Use the Undo Align button to restore.
 球标已排成一列。要还原请点「撤销对齐」。
 #
 BV_FAIL
+Balloons could not be moved. See h_load.log for details.
+球标没能移动，详情见 h_load.log。
+#
+H_AlignHorz
+Align Horizontally
+尺寸横对齐
+#
+H_AlignHorz.Help
+Select several drawing dimensions first, then click this button: their text is moved onto one horizontal line, using the top-most one as the reference. Only the Y position changes; X stays where it is. Dimensions with a jogged leader may refuse to move vertically; those are put back where they were instead of being left half-moved. Use the Undo Align button to restore.
+先选中若干工程图尺寸，再点这个按钮：文字统一对到同一条水平线上，基准取选中项里最靠上的那个。只改 Y，X 保持不动。带折线引线的尺寸可能无法上下移动，那种会退回原位，不会留在半吊子状态。要还原请点「撤销对齐」。
+#
+ALIGN_H_DONE
+Aligned to one horizontal line. Creo Ctrl+Z cannot undo this; use the Undo Align button instead.
+已按水平线对齐。注意 Creo 的 Ctrl+Z 撤不回这个操作，需要还原请点「撤销对齐」。
+#
+H_AlignBalloonH
+Align Balloons Horizontally
+球标横对齐
+#
+H_AlignBalloonH.Help
+Line up numbered balloons on one horizontal line. Select the balloons you want to line up and only those are moved; the reference is the top-most one among them. If you select just one balloon, all balloons move to it. Nothing happens when no balloon is selected. Only Y changes, X stays. Balloons with a leader (non-FREE attachment) are skipped so the leader is not lost. Undo with the Undo Align button.
+把带编号的球标排到同一条水平线上。先选中要排的那几个球标，就只动这几个，基准取它们里面最靠上的一个；只选中 1 个时，全部球标都挪到这一行；一个球标都没选时不会执行，会提示先选中。只改 Y，X 不动。带引线的球标（附着类型不是 FREE）会跳过，以免丢引线。要还原请点「撤销对齐」。
+#
+BH_NEED_SEL
+Select the balloons you want to line up first, then run this command.
+请先选中要排成一行的球标，再点这个按钮。
+#
+BH_DONE
+Balloons line up in one row. Use the Undo Align button to restore.
+球标已排成一行。要还原请点「撤销对齐」。
+#
+BH_FAIL
 Balloons could not be moved. See h_load.log for details.
 球标没能移动，详情见 h_load.log。

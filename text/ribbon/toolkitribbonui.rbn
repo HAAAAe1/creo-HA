@@ -13,7 +13,7 @@
 1 onCreation 
 2 mNumComments 0
 2 mDate 
-1 groupList [12]
+1 groupList [13]
 2 groupList 
 3 ChildUnion(RbnDBGroup) ->
 4 RbnDBInheritContainer 
@@ -94,6 +94,9 @@
 8 mType 1
 8 Attributes 
 9 mUiAttribs [1]
+10 mUiAttribs ->
+11 mKey 6
+11 mValue Small
 10 mUiAttribs ->
 11 mKey 6
 11 mValue Small
@@ -330,7 +333,7 @@
 5 mKeyTip 
 5 mCustom 1
 5 Attributes 
-5 containerChildrenArray [6]
+5 containerChildrenArray [7]
 6 containerChildrenArray 
 7 ChildUnion(RbnDBCommand) ->
 8 mName H_AddBalloon
@@ -379,6 +382,15 @@
 6 containerChildrenArray 
 7 ChildUnion(RbnDBCommand) ->
 8 mName H_KeyDimClear
+8 mType 1
+8 Attributes 
+9 mUiAttribs [1]
+10 mUiAttribs ->
+11 mKey 6
+11 mValue Small
+6 containerChildrenArray 
+7 ChildUnion(RbnDBCommand) ->
+8 mName H_BalloonFromDim
 8 mType 1
 8 Attributes 
 9 mUiAttribs [1]
@@ -551,7 +563,7 @@
 5 mKeyTip 
 5 mCustom 1
 5 Attributes 
-5 containerChildrenArray [8]
+5 containerChildrenArray [5]
 6 containerChildrenArray 
 7 ChildUnion(RbnDBCommand) ->
 8 mName H_OpenViewInPlace
@@ -591,33 +603,6 @@
 6 containerChildrenArray 
 7 ChildUnion(RbnDBCommand) ->
 8 mName H_DynaView
-8 mType 1
-8 Attributes 
-9 mUiAttribs [1]
-10 mUiAttribs ->
-11 mKey 6
-11 mValue Small
-6 containerChildrenArray 
-7 ChildUnion(RbnDBCommand) ->
-8 mName H_AlignRight
-8 mType 1
-8 Attributes 
-9 mUiAttribs [1]
-10 mUiAttribs ->
-11 mKey 6
-11 mValue Small
-6 containerChildrenArray 
-7 ChildUnion(RbnDBCommand) ->
-8 mName H_AlignUndo
-8 mType 1
-8 Attributes 
-9 mUiAttribs [1]
-10 mUiAttribs ->
-11 mKey 6
-11 mValue Small
-6 containerChildrenArray 
-7 ChildUnion(RbnDBCommand) ->
-8 mName H_AlignBalloonV
 8 mType 1
 8 Attributes 
 9 mUiAttribs [1]
@@ -945,6 +930,66 @@
 4 mBitmap 
 4 mPlugin 
 4 mGroupType 1
+2 groupList 
+3 ChildUnion(RbnDBGroup) ->
+4 RbnDBInheritContainer 
+5 mName user_custom_group_h_align
+5 mType 12
+5 mLabel 对齐
+5 mAncestor 
+5 mKeyTip 
+5 mCustom 1
+5 Attributes 
+5 containerChildrenArray [5]
+6 containerChildrenArray 
+7 ChildUnion(RbnDBCommand) ->
+8 mName H_AlignRight
+8 mType 1
+8 Attributes 
+9 mUiAttribs [1]
+10 mUiAttribs ->
+11 mKey 6
+11 mValue Small
+6 containerChildrenArray 
+7 ChildUnion(RbnDBCommand) ->
+8 mName H_AlignHorz
+8 mType 1
+8 Attributes 
+9 mUiAttribs [1]
+10 mUiAttribs ->
+11 mKey 6
+11 mValue Small
+6 containerChildrenArray 
+7 ChildUnion(RbnDBCommand) ->
+8 mName H_AlignUndo
+8 mType 1
+8 Attributes 
+9 mUiAttribs [1]
+10 mUiAttribs ->
+11 mKey 6
+11 mValue Small
+6 containerChildrenArray 
+7 ChildUnion(RbnDBCommand) ->
+8 mName H_AlignBalloonV
+8 mType 1
+8 Attributes 
+9 mUiAttribs [1]
+10 mUiAttribs ->
+11 mKey 6
+11 mValue Small
+6 containerChildrenArray 
+7 ChildUnion(RbnDBCommand) ->
+8 mName H_AlignBalloonH
+8 mType 1
+8 Attributes 
+9 mUiAttribs [1]
+10 mUiAttribs ->
+11 mKey 6
+11 mValue Small
+4 mToolLauncher 
+4 mBitmap 
+4 mPlugin 
+4 mGroupType 1
 1 pageList [5]
 2 pageList 
 3 ChildUnion(RbnDBPage) ->
@@ -959,12 +1004,6 @@
 5 containerChildrenArray [7]
 6 containerChildrenArray 
 7 ChildUnion(RbnDBGroupRef) ->
-8 mName user_custom_group_h_annot
-8 mType 15
-8 Attributes 
-8 mRuntimeRemoved 0
-6 containerChildrenArray 
-7 ChildUnion(RbnDBGroupRef) ->
 8 mName user_custom_group_h_balloon
 8 mType 15
 8 Attributes 
@@ -972,6 +1011,12 @@
 6 containerChildrenArray 
 7 ChildUnion(RbnDBGroupRef) ->
 8 mName user_custom_group_h_dwg
+8 mType 15
+8 Attributes 
+8 mRuntimeRemoved 0
+6 containerChildrenArray 
+7 ChildUnion(RbnDBGroupRef) ->
+8 mName user_custom_group_h_align
 8 mType 15
 8 Attributes 
 8 mRuntimeRemoved 0
